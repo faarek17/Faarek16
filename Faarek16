@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Simulator Slot (Edukasi)</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Roboto, "Segoe UI", Arial; margin: 16px; }
+    .card { border:1px solid #ddd; border-radius:8px; padding:12px; margin-bottom:12px; box-shadow: 0 2px 6px rgba(0,0,0,0.03); }
+    label { display:block; margin-top:8px; }
+    input[type="number"] { width:100px; }
+    table { width:100%; border-collapse: collapse; margin-top:8px; }
+    th,td { border:1px solid #eee; padding:6px; text-align:center; }
+    pre { background:#f7f7f7; padding:8px; border-radius:6px; overflow:auto; }
+    .row { display:flex; gap:8px; flex-wrap:wrap; }
+    .col { flex:1; min-width:240px; }
+    button { padding:8px 12px; border-radius:6px; border: none; background:#0b76ef; color:white; cursor:pointer; }
+    button.secondary { background:#666; }
+    .result { font-weight:600; font-size:1.05rem; }
+  </style>
+</head>
+<body>
+  <h2>Simulator Slot — Edukasi & Analisis</h2>
+  <div class="card row">
+    <div class="col">
+      <strong>Pengaturan simbol (symbol weights)</strong>
+      <p>Masukkan simbol, bobot (weight) dan payout untuk 3 symbols equal (contoh sederhana).</p>
+      <div id="symbols"></div>
+      <button id="addSymbol" class="secondary">+ Tambah simbol</button>
+    </div>
+    <div class="col">
+      <strong>Pengaturan mesin</strong>
+      <label>Reels: <input id="reels" type="number" value="3" min="1" /></label>
+      <label>Biaya per spin (bet): <input id="bet" type="number" value="1" min="0.01" step="0.01" /></label>
+      <label>Jumlah spin simulasi: <input id="nspin" type="number" value="100000" min="1" /></label>
+      <div style="margin-top:8px;">
+        <button id="runSim">Jalankan Simulasi</button>
+        <button id="singleSpin" class="secondary">Spin Sekali</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <strong>Paytable (3-of-a-kind)</strong>
+    <table id="paytable">
+      <thead><tr><th>Symbol</th><th>Payout (x bet) if 3 same</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <strong>Hasil</strong>
+    <div id="stats"></div>
+    <canvas id="hist" width="600" height="120" style="max-width:100%;"></canvas>
+  </div>
+
+  <script>
+  // Simple slot simulator (educational)
+  (() => {
+    const symbolsDiv = document.getElementById('symbols');
+    const paytableBody = document.querySelector('#paytable tbody');
+    const statsDiv = document.getElementById('stats');
+
+    // default symbols
+    let symbols = [
+      { name: 'A', weight: 30, payout: 10 },
+      { name: 'B', weight: 20, payout: 5 },
+      { name: 'C', weight: 10, payout: 2 },
+      { name: 'D', weight: 5,  payout: 1 }
+    ];
+
+    function renderSymbols() {
+      symbolsDiv.innerHTML = '';
+      paytableBody.innerHTML = '';
+      symbols.forEach((s, i) => {
+        const wrapper = document.createElement('div');
+        wrapper.style.borderTop = '1px solid #eee';
+        wrapper.style.padding = '6px 0';
+        wrapper.innerHTML = `
+          <label>Nama: <input data-i="${i}" class="symName" value="${s.name}" /></label>
+          <label>Bobot: <input data-i="${i}" class="symWeight" type="number" value="${s.weight}" min="0" /></label>
+          <label>Payout x bet (3-of-kind): <input data-i="${i}" class="symPayout" type="number" value="${s.payout}" min="0" /></label>
+          <button data-i="${i}" class="delSym secondary" style="margin-top:6px;">Hapus</button>
+        `;
+        symbolsDiv.appendChild(wrapper);
+
+        const tr = document.createElement('tr');
+        tr.innerHTML = `<td>${s.name}</td><td>${s.payout}x</td>`;
+        paytableBody.appendChild(tr);
+      });
+
+      // attach listeners
+      document.querySelectorAll('.symWeight').forEach(inp => inp.oninput = () => {
+        const i = +inp.dataset.i; symbols[i].weight = Number(inp.value) || 0; updatePaytable();
+      });
+      document.querySelectorAll('.symPayout').forEach(inp => inp.oninput = () => {
+        const i = +inp.dataset.i; symbols[i].payout = Number(inp.value) || 0; updatePaytable();
+      });
+      document.querySelectorAll('.symName').forEach(inp => inp.oninput = () => {
+        const i = +inp.dataset.i; symbols[i].name = inp.value || 'X'; updatePaytable();
+      });
+      document.querySelectorAll('.delSym').forEach(btn => btn.onclick = () => {
+        const i = +btn.dataset.i; symbols.splice(i,1); renderSymbols(); updatePaytable();
+      });
+    }
+
+    document.getElementById('addSymbol').onclick = () => {
+      symbols.push({ name: 'X'+(symbols.length+1), weight: 5, payout: 1 });
+      renderSymbols(); updatePaytable();
+    };
+
+    function weightedList() {
+      const list = [];
+      symbols.forEach(s => {
+        for(let k=0;k<Math.max(0,Math.round(s.weight));k++) list.push(s);
+      });
+      // If all weights are zero, fallback to equal
+      if(list.length===0) {
+        symbols.forEach(s=>{ for(let k=0;k<1;k++) list.push(s); });
+      }
+      return list;
+    }
+
+    function spinOnce(reelsCount) {
+      const list = weightedList();
+      const picked = [];
+      for(let r=0;r<reelsCount;r++) {
+        const idx = Math.floor(Math.random()*list.length);
+        picked.push(list[idx]);
+      }
+      return picked;
+    }
+
+    function evaluateSpin(spin, bet) {
+      // simple rule: if all symbols same (3-of-a-kind) pay payout * bet
+      const first = spin[0].name;
+      const allSame = spin.every(s=>s.name===first);
+      if(allSame) {
+        const s = spin[0];
+        return s.payout * bet;
+      }
+      return 0;
+    }
+
+    function updatePaytable() {
+      // refresh paytable display and stats
+      renderSymbols();
+    }
+
+    // initial render
+    renderSymbols();
+
+    // single spin
+    document.getElementById('singleSpin').onclick = () => {
+      const reels = Number(document.getElementById('reels').value) || 3;
+      const bet = Number(document.getElementById('bet').value) || 1;
+      const spin = spinOnce(reels);
+      const win = evaluateSpin(spin, bet);
+      statsDiv.innerHTML = `
+        <div>Reels: ${reels} — Bet: ${bet}</div>
+        <div style="margin-top:6px;"><strong>Hasil spin:</strong> ${spin.map(s=>s.name).join(' | ')}</div>
+        <div style="margin-top:6px;" class="result">Menang: ${win.toFixed(2)}</div>
+      `;
+    };
+
+    // run simulation (Monte-Carlo)
+    document.getElementById('runSim').onclick = () => {
+      const reels = Number(document.getElementById('reels').value) || 3;
+      const bet = Number(document.getElementById('bet').value) || 1;
+      const n = Number(document.getElementById('nspin').value) || 100000;
+
+      // prepare weighted array once
+      const list = weightedList();
+      // quick checks
+      if(list.length===0) { alert('Setidaknya satu simbol dengan bobot > 0'); return; }
+
+      let totalPayout = 0;
+      let wins = 0;
+      const payoutsCount = {};
+      for(let i=0;i<symbols.length;i++) payoutsCount[symbols[i].name]=0;
+
+      // run simulation in chunks to avoid blocking too long
+      const chunk = 20000;
+      let run = 0;
+      function loopChunk() {
+        const upto = Math.min(run+chunk, n);
+        for(let t=run;t<upto;t++) {
+          // spin
+          const pick = [];
+          for(let r=0;r<reels;r++) {
+            const idx = Math.floor(Math.random()*list.length);
+            pick.push(list[idx]);
+          }
+          const win = evaluateSpin(pick, bet);
+          totalPayout += win;
+          if(win>0) {
+            wins++;
+            payoutsCount[pick[0].name] = (payoutsCount[pick[0].name]||0)+1;
+          }
+        }
+        run = upto;
+        if(run < n) {
+          setTimeout(loopChunk, 0);
+        } else {
+          const totalBet = n * bet;
+          const rtp = (totalPayout / totalBet) * 100;
+          statsDiv.innerHTML = `
+            <div>Simulasi ${n.toLocaleString()} spin — Reels: ${reels} — Bet: ${bet}</div>
+            <div style="margin-top:6px;">Total taruhan: ${totalBet.toFixed(2)}</div>
+            <div>Total payout: ${totalPayout.toFixed(2)}</div>
+            <div class="result">RTP (simulasi): ${rtp.toFixed(3)}%</div>
+            <div>Frekuensi menang (3-of-a-kind): ${wins} (${(wins/n*100).toFixed(5)}%)</div>
+            <div style="margin-top:8px;"><strong>Detail kemenangan per simbol:</strong></div>
+            <pre>${JSON.stringify(payoutsCount, null, 2)}</pre>
+          `;
+          drawHistogram(payoutsCount);
+        }
+      }
+      loopChunk();
+    };
+
+    function drawHistogram(payoutsCount) {
+      const canvas = document.getElementById('hist');
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0,0,canvas.width,canvas.height);
+      const keys = Object.keys(payoutsCount);
+      const vals = keys.map(k=>payoutsCount[k]);
+      const maxv = Math.max(...vals,1);
+      const pad = 20;
+      const w = canvas.width - pad*2;
+      const h = canvas.height - pad*2;
+      const barW = w / keys.length * 0.7;
+      keys.forEach((k,i)=>{
+        const x = pad + i*(w/keys.length) + (w/keys.length - barW)/2;
+        const barH = (vals[i]/maxv) * h;
+        ctx.fillStyle = '#0b76ef';
+        ctx.fillRect(x, pad + (h - barH), barW, barH);
+        ctx.fillStyle = '#000';
+        ctx.font = '12px sans-serif';
+        ctx.fillText(k, x + barW/2 - ctx.measureText(k).width/2, pad + h + 14);
+        ctx.fillText(vals[i], x + barW/2 - ctx.measureText(String(vals[i])).width/2, pad + (h - barH) - 6);
+      });
+    }
+
+  })();
+  </script>
+</body>
+</html>
